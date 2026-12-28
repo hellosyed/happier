@@ -1,17 +1,17 @@
-name: Measure dependency install
+name: Measure reused packages
 on:
   push:
     branches: ['perf/install-measure']
 permissions:
   contents: read
+env:
+  HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+  HAPPIER_CI_REUSE_INSTALLED_PACKAGES: "1"
+  YARN_PRODUCTION: "false"
+  npm_config_production: "false"
 jobs:
-  measure:
+  save:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-      YARN_PRODUCTION: "false"
-      npm_config_production: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { persist-credentials: false }
@@ -19,22 +19,33 @@ jobs:
         with: { node-version-file: .node-version }
       - uses: ./.github/actions/enable-corepack-yarn
       - uses: ./.github/actions/install-yarn-dependencies
-        with: { restore-only: 'true' }
-      - name: Install with times
-        run: |
-          set -o pipefail
-          df -h / | tail -1; du -sh .yarn-cache
-          yarn install --frozen-lockfile --ignore-engines --network-timeout 600000 --prefer-offline --non-interactive 2>&1 | grep -v warning
-      - name: Where the installed files are
-        run: |
-          git status --short --ignored | grep -v node_modules | head -60
-          find . -name node_modules -type d -prune -not -path './.yarn-cache/*' > /tmp/nm; wc -l /tmp/nm; xargs du -sc < /tmp/nm | sort -rn | head -12
-          du -s node_modules/* node_modules/@*/* 2>/dev/null | sort -rn | head -40
-      - name: Pack, unpack, check
-        run: |
-          rm -rf .yarn-cache
-          for l in 1 6; do echo "level $l"; /usr/bin/time -f '%es pack' tar -cf - -T /tmp/nm | zstd -T0 -$l -q > /tmp/nm$l.tzst; ls -la /tmp/nm$l.tzst; done
-          xargs rm -rf < /tmp/nm
-          time tar -xf /tmp/nm6.tzst --use-compress-program 'zstd -T0 -d'
-          time yarn install --frozen-lockfile --ignore-engines --offline --non-interactive 2>&1 | grep -v warning | tail -8
-          time yarn --cwd apps/server -s postinstall:real
+        with: { args: --frozen-lockfile --ignore-engines }
+  use-typecheck:
+    needs: save
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version-file: .node-version }
+      - uses: ./.github/actions/enable-corepack-yarn
+      - uses: ./.github/actions/install-yarn-dependencies
+        with: { args: --frozen-lockfile }
+      - run: git status --short --ignored | grep -v node_modules
+      - run: yarn typecheck
+      - run: yarn --cwd apps/server test:unit
+      - run: yarn -s test:shared-packages:local
+  use-ui:
+    needs: save
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version-file: .node-version }
+      - uses: ./.github/actions/enable-corepack-yarn
+      - uses: ./.github/actions/install-yarn-dependencies
+        with: { args: --frozen-lockfile --ignore-engines }
+      - run: yarn workspace @happier-dev/app test:unit
+        env: { HAPPIER_UI_VITEST_PART: "1", HAPPIER_UI_VITEST_PARTS: "8" }
+      - run: yarn workspace @happier-dev/cli build
